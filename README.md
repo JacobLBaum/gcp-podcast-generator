@@ -215,10 +215,45 @@ python test-local.py
 ```
 
 ### Manual Trigger
+
+Trigger generation of a specific podcast by providing the topic in the POST body:
+
+**Available Topics:**
+- `weekly_news` - Weekly news podcast
+- `ankylosing_spondylitis` - Monthly AS research updates
+- `ai_societal_impacts` - Monthly AI societal impacts
+
+**Basic Usage (with default duration):**
+```bash
+curl -X POST https://us-central1-grand-water-467916-d8.cloudfunctions.net/generate-podcasts \
+  -H "Content-Type: application/json" \
+  -d '{"topic":"weekly_news"}'
+```
+
+**With Custom Duration:**
 ```bash
 curl -X POST https://your-region-your-project.cloudfunctions.net/generate-podcasts \
   -H "Content-Type: application/json" \
-  -d '{"trigger":"manual"}'
+  -d '{"topic":"ai_societal_impacts", "duration":"10"}'
+```
+
+**Scheduled Generation (no parameters):**
+```bash
+# Generates all podcasts scheduled for today
+curl -X POST https://your-region-your-project.cloudfunctions.net/generate-podcasts \
+  -H "Content-Type: application/json"
+```
+
+**Response Format:**
+```json
+{
+  "status": "success",
+  "topic": "weekly_news",
+  "duration": "5",
+  "verification_passed": true,
+  "date": "2025-10-07",
+  "message": "Successfully generated podcast for weekly_news"
+}
 ```
 
 ## Migration from Cloudflare Workers

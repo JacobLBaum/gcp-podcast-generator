@@ -52,7 +52,7 @@ chmod +x deploy.sh
 curl https://YOUR_FUNCTION_URL/api/podcast-topics
 
 # Test manual generation
-curl -X POST https://YOUR_FUNCTION_URL \
+curl -X POST https://us-central1-your-project.cloudfunctions.net/generate-podcasts \
   -H "Content-Type: application/json" \
   -d '{"trigger":"manual"}'
 ```

@@ -35,7 +35,12 @@ def generate_podcasts(request):
     
     try:
         if request.method == 'POST':
-            return handle_scheduled_generation(cors_headers)
+            # Check if this is a manual trigger with specific topic
+            request_json = request.get_json(silent=True)
+            if request_json and 'topic' in request_json:
+                return handle_manual_generation(request_json, cors_headers)
+            else:
+                return handle_scheduled_generation(cors_headers)
         elif request.method == 'GET' and '/api/podcast-topics' in request.path:
             return handle_topics_api(cors_headers)
         else:
@@ -43,6 +48,49 @@ def generate_podcasts(request):
     except Exception as e:
         logger.error(f"Error in main handler: {str(e)}")
         return (json.dumps({'error': str(e)}), 500, cors_headers)
+
+def generate_single_podcast(config: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Generate a single podcast with the given configuration.
+    
+    Returns a dictionary with:
+    - success: bool
+    - topic: str
+    - verification_passed: bool
+    - error: str (only if success=False)
+    """
+    try:
+        logger.info(f"Generating podcast: {config['topic']}")
+        
+        # Step 1: Generate podcast script using Perplexity
+        script = generate_podcast_script(config)
+        
+        # Step 2: Verify the script using GCP Cloud Function
+        verification_result = verify_podcast_script(script, config['topic'])
+        
+        # Step 3: Convert script to speech using ElevenLabs (only if verification passed)
+        audio_data = None
+        if verification_result.get('overall_passed', False):
+            audio_data = convert_to_speech(script)
+        
+        # Step 4: Store script and verification results
+        store_script_with_verification(script, audio_data, config, verification_result)
+        
+        logger.info(f"Successfully generated and stored {config['topic']} podcast")
+        
+        return {
+            'success': True,
+            'topic': config['topic'],
+            'verification_passed': verification_result.get('overall_passed', False)
+        }
+        
+    except Exception as e:
+        logger.error(f"Error generating {config['topic']} podcast: {str(e)}")
+        return {
+            'success': False,
+            'topic': config['topic'],
+            'error': str(e)
+        }
 
 def handle_scheduled_generation(headers: Dict[str, str]) -> tuple:
     """Handle scheduled podcast generation"""
@@ -56,36 +104,18 @@ def handle_scheduled_generation(headers: Dict[str, str]) -> tuple:
         failed_generations = 0
         
         for config in podcast_configs:
-            try:
-                # Check if this podcast should be generated today
-                if not should_generate_podcast(config, today):
-                    logger.info(f"Skipping {config['topic']} podcast - not scheduled for today")
-                    continue
-                
-                logger.info(f"Generating podcast: {config['topic']}")
-                
-                # Step 1: Generate podcast script using Perplexity
-                script = generate_podcast_script(config)
-                
-                # Step 2: Verify the script using GCP Cloud Function
-                verification_result = verify_podcast_script(script, config['topic'])
-                
-                # Step 3: Convert script to speech using ElevenLabs (only if verification passed)
-                audio_data = None
-                if verification_result.get('overall_passed', False):
-                    audio_data = convert_to_speech(script)
-                
-                # Step 4: Store script and verification results
-                store_script_with_verification(script, audio_data, config, verification_result)
-                
-                logger.info(f"Successfully generated and stored {config['topic']} podcast")
-                successful_generations += 1
-                
-            except Exception as e:
-                logger.error(f"Error generating {config['topic']} podcast: {str(e)}")
-                failed_generations += 1
-                # Continue with other podcasts even if one fails
+            # Check if this podcast should be generated today
+            if not should_generate_podcast(config, today):
+                logger.info(f"Skipping {config['topic']} podcast - not scheduled for today")
                 continue
+            
+            # Generate the podcast
+            result = generate_single_podcast(config)
+            
+            if result['success']:
+                successful_generations += 1
+            else:
+                failed_generations += 1
         
         logger.info(f"Completed daily podcast generation. Successful: {successful_generations}, Failed: {failed_generations}")
         
@@ -101,6 +131,60 @@ def handle_scheduled_generation(headers: Dict[str, str]) -> tuple:
         
     except Exception as e:
         logger.error(f"Error in scheduled job: {str(e)}")
+        return (json.dumps({'error': str(e)}), 500, headers)
+
+def handle_manual_generation(request_data: Dict[str, Any], headers: Dict[str, str]) -> tuple:
+    """Handle manual podcast generation for a specific topic"""
+    try:
+        topic = request_data.get('topic')
+        duration = request_data.get('duration', '5')  # Default to 5 minutes
+        
+        logger.info(f"Manual podcast generation requested for topic: {topic}, duration: {duration}")
+        
+        # Get the matching config for this topic
+        today = datetime.now().strftime('%Y-%m-%d')
+        podcast_configs = get_podcast_configs(today)
+        
+        # Find the config matching the topic
+        matching_config = None
+        for config in podcast_configs:
+            if config['topic'] == topic:
+                matching_config = config.copy()
+                # Override duration if provided
+                matching_config['duration'] = duration
+                break
+        
+        if not matching_config:
+            error_msg = f"Unknown topic: {topic}. Available topics: {[c['topic'] for c in podcast_configs]}"
+            logger.error(error_msg)
+            return (json.dumps({'error': error_msg}), 400, headers)
+        
+        # Generate the podcast using shared function
+        generation_result = generate_single_podcast(matching_config)
+        
+        # Build response based on result
+        if generation_result['success']:
+            response = {
+                'status': 'success',
+                'topic': matching_config['topic'],
+                'duration': matching_config['duration'],
+                'verification_passed': generation_result['verification_passed'],
+                'date': today,
+                'message': f"Successfully generated podcast for {topic}"
+            }
+            headers['Content-Type'] = 'application/json'
+            return (json.dumps(response), 200, headers)
+        else:
+            response = {
+                'error': generation_result['error'],
+                'topic': topic,
+                'status': 'failed'
+            }
+            headers['Content-Type'] = 'application/json'
+            return (json.dumps(response), 500, headers)
+        
+    except Exception as e:
+        logger.error(f"Error in manual generation handler: {str(e)}")
         return (json.dumps({'error': str(e)}), 500, headers)
 
 def handle_topics_api(headers: Dict[str, str]) -> tuple:
