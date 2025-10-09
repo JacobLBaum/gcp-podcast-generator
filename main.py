@@ -2,7 +2,7 @@ import functions_framework
 import requests
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from google.cloud import storage
 from typing import Dict, Any, List, Optional
 import logging
@@ -261,11 +261,103 @@ def should_generate_podcast(config: Dict[str, Any], today: str) -> bool:
         logger.warning(f"Unknown frequency '{frequency}' for podcast {config['topic']}")
         return False
 
+def get_previous_podcasts(topic: str, max_count: int = 4) -> List[Dict[str, str]]:
+    """
+    Retrieve previous podcast scripts for a given topic from the last 30 days.
+    Iterates backwards from today, stopping when max_count is reached or 30 days in the past.
+    
+    Args:
+        topic: The podcast topic to search for
+        max_count: Maximum number of previous podcasts to retrieve (default: 4)
+    
+    Returns:
+        List of dictionaries containing date and script for each previous podcast
+    """
+    try:
+        bucket_name = os.environ.get('STORAGE_BUCKET_NAME', 'hark-ai-podcast-store')
+        bucket = storage_client.bucket(bucket_name)
+        
+        previous_podcasts = []
+        today = datetime.now()
+        
+        # Iterate backwards from yesterday (don't include today's podcast if it exists)
+        for days_back in range(1, 31):  # 1 to 30 days back
+            # Check if we've already found enough podcasts
+            if len(previous_podcasts) >= max_count:
+                break
+            
+            # Calculate the date to check
+            check_date = today - timedelta(days=days_back)
+            date_str = check_date.strftime('%Y-%m-%d')
+            
+            # Try to find a podcast for this date and topic
+            # Path pattern: podcasts/{date}/{topic}/{duration}/default/script.txt
+            # We need to check all possible durations (typically just "5")
+            # Using prefix to find any duration for this date/topic
+            prefix = f"podcasts/{date_str}/{topic}/"
+            
+            try:
+                blobs = list(bucket.list_blobs(prefix=prefix))
+                
+                # Look for script.txt files in the results
+                for blob in blobs:
+                    if blob.name.endswith('/default/script.txt'):
+                        # Download and read the script
+                        script_content = blob.download_as_text()
+                        
+                        previous_podcasts.append({
+                            'date': date_str,
+                            'script': script_content
+                        })
+                        
+                        # Only take the first script found for this date
+                        # (in case there are multiple durations)
+                        break
+                        
+            except Exception as e:
+                # Log but continue - this date might just not have a podcast
+                logger.debug(f"No podcast found for {topic} on {date_str}: {str(e)}")
+                continue
+        
+        logger.info(f"Found {len(previous_podcasts)} previous podcasts for topic '{topic}' from last 30 days")
+        return previous_podcasts
+        
+    except Exception as e:
+        logger.warning(f"Error fetching previous podcasts for {topic}: {str(e)}")
+        # Return empty list if there's an error - don't fail the whole generation
+        return []
+
 def generate_podcast_script(config: Dict[str, Any]) -> str:
     """Generate podcast script using Perplexity API"""
     perplexity_api_key = os.environ.get('PERPLEXITY_API_KEY')
     if not perplexity_api_key:
         raise ValueError("PERPLEXITY_API_KEY environment variable not set")
+    
+    # Fetch previous podcasts for context
+    previous_podcasts = get_previous_podcasts(config['topic'], max_count=4)
+    
+    # Build user prompt with previous podcast context
+    user_prompt = config['userPrompt']
+    
+    if previous_podcasts:
+        logger.info(f"Including {len(previous_podcasts)} previous podcasts in prompt for {config['topic']}")
+        
+        # Add context about previous podcasts to the prompt
+        previous_context = "\n\n---PREVIOUS PODCASTS CONTEXT---\n"
+        previous_context += "Below are scripts from previous podcasts on this topic. Please ensure you do NOT repeat the same information that has already been covered in these previous episodes. Focus on NEW developments, news, and information. It is okay to mention updates to continuing stories or topics as long as the information is new and not already covered in the previous episodes.\n\n"
+        
+        for i, podcast in enumerate(previous_podcasts, 1):
+            previous_context += f"PREVIOUS PODCAST #{i} (Date: {podcast['date']}):\n"
+            previous_context += f"{podcast['script']}\n"
+            previous_context += "\n" + "="*80 + "\n\n"
+        
+        previous_context += "---END OF PREVIOUS PODCASTS CONTEXT---\n\n"
+        previous_context += "IMPORTANT: Review the previous podcasts above and make sure to cover ONLY NEW information that has not been discussed in any of the previous episodes. Do not repeat topics, stories, or information already covered.\n\n"
+        
+        # Prepend the context to the user prompt
+        user_prompt = previous_context + user_prompt
+    else:
+        logger.info(f"No previous podcasts found for {config['topic']} - generating without historical context")
     
     query_data = {
         "model": "sonar",  # Using Perplexity's Sonar model
@@ -276,7 +368,7 @@ def generate_podcast_script(config: Dict[str, Any]) -> str:
             },
             {
                 "role": "user",
-                "content": config['userPrompt']
+                "content": user_prompt
             }
         ],
         "temperature": config['temperature'],

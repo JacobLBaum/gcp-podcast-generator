@@ -9,7 +9,9 @@ This project migrates the podcast generation logic from Cloudflare Workers to Go
 ## Features
 
 - **Scheduled Generation**: Automatically generates podcasts on a daily schedule
+- **Manual Trigger**: Generate specific podcasts on-demand via API
 - **Multi-topic Support**: Configurable podcast topics (weekly news, medical topics, AI impacts)
+- **Historical Context**: Automatically retrieves previous podcasts (last 30 days, max 4) and instructs the LLM to avoid repeating information
 - **Script Verification**: Integrates with existing GCP verification function
 - **Text-to-Speech**: Converts scripts to audio using ElevenLabs
 - **Storage**: Stores scripts, audio, and verification results in Google Cloud Storage
@@ -255,6 +257,55 @@ curl -X POST https://your-region-your-project.cloudfunctions.net/generate-podcas
   "message": "Successfully generated podcast for weekly_news"
 }
 ```
+
+## Historical Context Feature
+
+The podcast generator automatically includes context from previous podcasts to avoid repetition:
+
+### How It Works
+
+1. **Automatic Retrieval**: Before generating a new podcast, the system automatically fetches previous podcasts for the same topic from Cloud Storage
+2. **Time Window**: Only podcasts from the last 30 days are considered
+3. **Limit**: Maximum of 4 previous podcasts are included (most recent first)
+4. **Prompt Enhancement**: Previous podcast scripts are prepended to the generation prompt with clear instructions to avoid repetition
+
+### Benefits
+
+- ✅ **No Repetition**: LLM is explicitly instructed not to repeat information from previous episodes
+- ✅ **Fresh Content**: Ensures each podcast covers new developments and topics
+- ✅ **Context Aware**: The AI understands what has already been covered
+- ✅ **Automatic**: Works for both scheduled and manual generation
+
+### Example Prompt Structure
+
+```
+---PREVIOUS PODCASTS CONTEXT---
+Below are scripts from previous podcasts on this topic. Please ensure you do NOT repeat information...
+
+PREVIOUS PODCAST #1 (Date: 2025-09-30):
+[Full script from previous podcast]
+================================================================================
+
+PREVIOUS PODCAST #2 (Date: 2025-09-23):
+[Full script from previous podcast]
+================================================================================
+
+---END OF PREVIOUS PODCASTS CONTEXT---
+
+IMPORTANT: Review the previous podcasts above and make sure to cover ONLY NEW information...
+
+[Original user prompt follows]
+```
+
+### Implementation Details
+
+- **Efficient Date Iteration**: Iterates backwards from yesterday, day by day (not listing all podcasts)
+- **Smart Stopping**: Stops when either 4 podcasts are found OR 30 days back is reached
+- **Path Pattern**: Queries specific date paths: `podcasts/{date}/{topic}/{duration}/default/script.txt`
+- **Chronological Order**: Returns podcasts in reverse chronological order (most recent first)
+- **Error Handling**: Gracefully handles missing dates and errors (returns empty list if fetch fails)
+- **Universal**: Applies to all podcast types (weekly_news, ankylosing_spondylitis, ai_societal_impacts)
+- **Performance**: Only queries necessary date prefixes, not the entire bucket
 
 ## Migration from Cloudflare Workers
 
